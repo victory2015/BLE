@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLE 配對與讀寫</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1c2026; --muted: #626b77;
+  --border: #dde1e6; --accent: #2563eb; --accent-text: #ffffff;
+  --ok: #15803d; --warn: #b45309; --err: #b91c1c; --sel: #e8efff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #1a1e24; --text: #e6e9ee; --muted: #9aa3ae;
+    --border: #2c323b; --accent: #5b8cff; --accent-text: #0b0d10;
+    --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --sel: #22304d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", sans-serif; }
+header { padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel);
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+header h1 { font-size: 17px; margin: 0; }
+#system { color: var(--muted); }
+main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 16px; padding: 16px 20px; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; min-width: 0; }
+h2 { font-size: 14px; margin: 0 0 10px; }
+button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+input, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: 8px 10px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+.list li:hover { border-color: var(--border); }
+.list li.selected { background: var(--sel); }
+.addr, .mono { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 9px;
+  border: 1px solid currentColor; margin-left: 4px; }
+.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); }
+.note { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+.svc { margin: 10px 0 4px; font-weight: 600; }
+.chars li { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.props { font-size: 11px; color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+table.value { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.value td { padding: 3px 6px; border-top: 1px solid var(--border); vertical-align: top; }
+table.value td:first-child { color: var(--muted); width: 80px; }
+table.value td:last-child { font-family: var(--mono); overflow-wrap: anywhere; }
+#write-value { flex: 1; min-width: 160px; font-family: var(--mono); }
+#log { font-family: var(--mono); font-size: 12px; max-height: 260px; overflow: auto; margin: 0;
+  white-space: pre-wrap; }
+#status { min-height: 1.5em; font-size: 13px; }
+#status.err { color: var(--err); } #status.ok { color: var(--ok); }
+.empty { color: var(--muted); font-style: italic; }
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BLE 配對與讀寫伺服器</h1>
+  <span id="system">偵測藍牙系統中…</span>
+</header>
+
+<main>
+  <section>
+    <h2>裝置</h2>
+    <div class="row">
+      <button class="primary" id="scan">掃描</button>
+      <label>秒數 <input id="scan-timeout" type="number" min="1" max="60" value="5" style="width:64px"></label>
+    </div>
+    <ul class="list" id="devices"><li class="empty">尚未掃描</li></ul>
+  </section>
+
+  <div class="stack">
+    <section>
+      <h2 id="dev-title">請從左側選擇裝置</h2>
+      <div class="addr" id="dev-addr"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="connect" disabled>連線</button>
+        <button id="disconnect" disabled>中斷連線</button>
+        <button id="pair" disabled>配對</button>
+        <button id="unpair" disabled>解除配對</button>
+      </div>
+      <p class="note" id="pair-note"></p>
+      <div id="status"></div>
+    </section>
+
+    <div class="grid2">
+      <section>
+        <h2>GATT 服務與特徵值</h2>
+        <div id="services"><p class="empty">連線後顯示</p></div>
+      </section>
+
+      <section>
+        <h2>讀寫</h2>
+        <div id="char-title" class="empty">請選擇特徵值</div>
+        <div class="mono" id="char-uuid"></div>
+        <div class="row" style="margin-top:10px">
+          <button id="read" disabled>讀取</button>
+          <button id="notify" disabled>訂閱通知</button>
+        </div>
+        <table class="value" id="read-value"></table>
+        <h2 style="margin-top:14px">寫入</h2>
+        <div class="row">
+          <input id="write-value" placeholder="例如 01 ff 00">
+          <select id="write-encoding">
+            <option value="hex">HEX</option>
+            <option value="utf8">UTF-8 文字</option>
+            <option value="base64">Base64</option>
+          </select>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="write-response" checked> 需要回應 (Write Request)</label>
+          <button class="primary" id="write" disabled>寫入</button>
+        </div>
+      </section>
+    </div>
+
+    <section>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <h2 style="margin:0">事件紀錄</h2>
+        <button id="clear-log">清除</button>
+      </div>
+      <pre id="log"></pre>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("token") || "";
+const state = { system: null, devices: [], selected: null, services: [], char: null, notifying: new Set() };
+
+async function api(method, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["X-Auth-Token"] = token;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node[k] = v;
+  }
+  for (const c of children) if (c != null) node.append(c);   // strings become text nodes
+  return node;
+}
+
+function status(msg, kind = "") { const s = $("status"); s.textContent = msg; s.className = kind; }
+function log(msg) {
+  const line = `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  const l = $("log"); l.textContent = line + l.textContent.slice(0, 20000);
+}
+
+async function run(label, fn) {
+  status(label + "…");
+  try { const r = await fn(); status(label + " 完成", "ok"); return r; }
+  catch (e) { status(`${label} 失敗：${e.message}`, "err"); log(`✗ ${label}: ${e.message}`); }
+}
+
+const enc = (a) => encodeURIComponent(a);
+const dev = () => state.devices.find((d) => d.address === state.selected);
+
+// ---------------------------------------------------------------- system
+async function loadSystem() {
+  const s = await api("GET", "/api/system");
+  state.system = s;
+  $("system").textContent = `${s.name} · ${s.stack} · ${s.backend}`;
+  $("pair-note").textContent = s.pairing_note;
+  $("pair").textContent = s.explicit_pairing ? "配對" : "觸發配對 (讀取加密特徵值)";
+}
+
+// ---------------------------------------------------------------- devices
+function renderDevices() {
+  const ul = $("devices"); ul.replaceChildren();
+  if (!state.devices.length) { ul.append(el("li", { class: "empty" }, "找不到裝置")); return; }
+  for (const d of state.devices) {
+    const badges = [];
+    if (d.connected) badges.push(el("span", { class: "badge ok" }, "已連線"));
+    if (d.paired) badges.push(el("span", { class: "badge warn" }, "已配對"));
+    ul.append(el("li", {
+      class: d.address === state.selected ? "selected" : "",
+      onclick: () => selectDevice(d.address),
+    },
+      el("div", {}, d.name || "(未命名)", ...badges),
+      el("div", { class: "addr" }, `${d.address}  ·  RSSI ${d.rssi ?? "?"} dBm`)));
+  }
+}
+
+function renderDevicePanel() {
+  const d = dev();
+  $("dev-title").textContent = d ? (d.name || "(未命名)") : "請從左側選擇裝置";
+  $("dev-addr").textContent = d ? d.address : "";
+  $("connect").disabled = !d || d.connected;
+  $("disconnect").disabled = !d || !d.connected;
+  $("pair").disabled = !d || !d.connected || d.paired;
+  $("unpair").disabled = !d || !d.connected || !d.paired || !(state.system && state.system.can_unpair);
+}
+
+async function refreshDevices() { state.devices = await api("GET", "/api/devices"); renderDevices(); renderDevicePanel(); }
+
+function selectDevice(address) {
+  state.selected = address; state.services = []; state.char = null;
+  renderDevices(); renderDevicePanel(); renderServices(); renderChar();
+  if (dev() && dev().connected) loadServices();
+}
+
+$("scan").onclick = () => run("掃描", async () => {
+  $("scan").disabled = true;
+  try {
+    state.devices = await api("POST", "/api/scan", { timeout: Number($("scan-timeout").value) || 5 });
+    renderDevices(); renderDevicePanel(); log(`掃描到 ${state.devices.length} 個裝置`);
+  } finally { $("scan").disabled = false; }
+});
+
+$("connect").onclick = () => run("連線", async () => {
+  await api("POST", `/api/devices/${enc(state.selected)}/connect`);
+  await refreshDevices(); await loadServices();
+});
+$("disconnect").onclick = () => run("中斷連線", async () => {
+  await api("POST", `/api/devices/${enc(state.selected)}/disconnect`);
+  state.services = []; state.char = null; state.notifying.clear();
+  await refreshDevices(); renderServices(); renderChar();
+});
+$("pair").onclick = () => run("配對", async () => {
+  const r = await api("POST", `/api/devices/${enc(state.selected)}/pair`);
+  log(`配對 ${state.selected}: ${r.paired ? "成功" : "未完成"} (${r.method}) ${r.detail}`);
+  await refreshDevices();
+});
+$("unpair").onclick = () => run("解除配對", async () => {
+  await api("POST", `/api/devices/${enc(state.selected)}/unpair`);
+  log(`已解除配對 ${state.selected}`); await refreshDevices();
+});
+
+// ---------------------------------------------------------------- services
+async function loadServices() {
+  state.services = await api("GET", `/api/devices/${enc(state.selected)}/services`);
+  renderServices();
+}
+
+function renderServices() {
+  const box = $("services"); box.replaceChildren();
+  if (!state.services.length) { box.append(el("p", { class: "empty" }, "連線後顯示")); return; }
+  for (const svc of state.services) {
+    box.append(el("div", { class: "svc" }, svc.description || "Unknown Service"),
+               el("div", { class: "mono" }, svc.uuid));
+    const ul = el("ul", { class: "list chars" });
+    for (const ch of svc.characteristics) {
+      ul.append(el("li", {
+        class: state.char && state.char.handle === ch.handle ? "selected" : "",
+        onclick: () => { state.char = ch; renderServices(); renderChar(); },
+      },
+        el("span", {}, ch.description || ch.uuid),
+        el("span", { class: "props" }, `#${ch.handle} · ${ch.properties.join(", ")}`)));
+    }
+    box.append(ul);
+  }
+}
+
+// ---------------------------------------------------------------- read / write
+function renderChar() {
+  const ch = state.char, p = ch ? ch.properties : [];
+  $("char-title").textContent = ch ? (ch.description || "Unknown") : "請選擇特徵值";
+  $("char-title").className = ch ? "" : "empty";
+  $("char-uuid").textContent = ch ? `${ch.uuid}  (handle ${ch.handle})` : "";
+  $("read").disabled = !p.includes("read");
+  const canNotify = p.includes("notify") || p.includes("indicate");
+  $("notify").disabled = !canNotify;
+  $("notify").textContent = ch && state.notifying.has(ch.handle) ? "取消訂閱" : "訂閱通知";
+  const canWrite = p.includes("write") || p.includes("write-without-response");
+  $("write").disabled = !canWrite;
+  $("write-response").checked = p.includes("write");
+  $("write-response").disabled = !(p.includes("write") && p.includes("write-without-response"));
+  $("read-value").replaceChildren();
+}
+
+function showValue(v) {
+  const rows = [["HEX", v.hex], ["UTF-8", v.utf8 ?? "—"], ["Base64", v.base64],
+                ["整數 (LE)", v.uint_le ?? "—"], ["長度", `${v.length} bytes`]];
+  $("read-value").replaceChildren(...rows.map(([k, val]) =>
+    el("tr", {}, el("td", {}, k), el("td", {}, String(val)))));
+}
+
+const charPath = () => `/api/devices/${enc(state.selected)}/chars/${state.char.handle}`;
+
+$("read").onclick = () => run("讀取", async () => {
+  const r = await api("GET", charPath());
+  showValue(r.value); log(`讀取 #${r.handle}: ${r.value.hex || "(空)"}`);
+});
+
+$("write").onclick = () => run("寫入", async () => {
+  const r = await api("POST", charPath(), {
+    value: $("write-value").value,
+    encoding: $("write-encoding").value,
+    response: $("write-response").checked,
+  });
+  log(`寫入 #${r.handle}: ${r.written.hex}`);
+});
+
+$("notify").onclick = () => run("通知設定", async () => {
+  const h = state.char.handle, enable = !state.notifying.has(h);
+  await api("POST", charPath() + "/notify", { enable });
+  enable ? state.notifying.add(h) : state.notifying.delete(h);
+  log(`${enable ? "已訂閱" : "已取消訂閱"} #${h}`); renderChar();
+});
+
+$("clear-log").onclick = () => { $("log").textContent = ""; };
+
+// ---------------------------------------------------------------- websocket
+function openSocket() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws${token ? "?token=" + enc(token) : ""}`);
+  ws.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.type === "notify") {
+      log(`通知 ${e.address} #${e.handle}: ${e.value.hex}`);
+      if (e.address === state.selected && state.char && state.char.handle === e.handle) showValue(e.value);
+    } else if (e.type === "disconnected" || e.type === "connected") {
+      log(`${e.address} ${e.type === "connected" ? "已連線" : "已中斷"}`);
+      refreshDevices().catch(() => {});
+    }
+  };
+  ws.onclose = () => setTimeout(openSocket, 2000);
+}
+
+loadSystem().then(refreshDevices).catch((e) => status(e.message, "err"));
+openSocket();
+</script>
+</body>
+</html>

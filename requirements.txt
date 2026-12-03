@@ -1,0 +1,5 @@
+bleak>=1.0
+aiohttp>=3.9
+# development / tests
+pytest
+pytest-aiohttp
